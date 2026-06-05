@@ -33,21 +33,33 @@ export type DateRange = "today" | "thisweek" | "thismonth";
 
 function getDateRange(range: DateRange): { gte: string; lte: string } {
   const now = new Date();
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const today = fmt(now);
 
-  if (range === "today") return { gte: today, lte: today };
+  // Tagesbeginn 00:00:00.000Z und Tagesende 23:59:59.999Z für ein Datum
+  const dayStart = (d: Date) => {
+    const s = new Date(d);
+    s.setUTCHours(0, 0, 0, 0);
+    return s.toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+  };
+  const dayEnd = (d: Date) => {
+    const s = new Date(d);
+    s.setUTCHours(23, 59, 59, 999);
+    return s.toISOString();
+  };
 
-  if (range === "thisweek") {
-    const day = now.getDay();
-    const diff = day === 0 ? -6 : 1 - day;
-    const monday = new Date(now);
-    monday.setDate(now.getDate() + diff);
-    return { gte: fmt(monday), lte: today };
+  if (range === "today") {
+    return { gte: dayStart(now), lte: dayEnd(now) };
   }
 
-  return { gte: fmt(new Date(now.getFullYear(), now.getMonth(), 1)), lte: today };
+  if (range === "thisweek") {
+    const day = now.getUTCDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    const monday = new Date(now);
+    monday.setUTCDate(now.getUTCDate() + diff);
+    return { gte: dayStart(monday), lte: dayEnd(now) };
+  }
+
+  const firstOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return { gte: dayStart(firstOfMonth), lte: dayEnd(now) };
 }
 
 // Holt alle Calls eines Users im Zeitraum (in- und outbound, mit Pagination)
@@ -56,7 +68,7 @@ async function fetchAllCalls(userId: string, gte: string, lte: string): Promise<
   let skip = 0;
   while (true) {
     const data = await closeGet(
-      `/activity/call/?user_id=${userId}&date_created__gte=${gte}T00:00:00.000000+00:00&date_created__lte=${lte}T23:59:59.999999+00:00&_limit=100&_skip=${skip}`
+      `/activity/call/?user_id=${userId}&date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
     );
     const page: any[] = data.data ?? [];
     all.push(...page);
@@ -77,7 +89,7 @@ async function countOpps(userId: string, gte: string, lte: string): Promise<numb
   let skip = 0;
   while (true) {
     const data = await closeGet(
-      `/opportunity/?date_created__gte=${gte}T00:00:00.000000+00:00&date_created__lte=${lte}T23:59:59.999999+00:00&_limit=100&_skip=${skip}`
+      `/opportunity/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
     );
     const opps: any[] = data.data ?? [];
     count += opps.filter((o) => o.created_by === userId).length;
