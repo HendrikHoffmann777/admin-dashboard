@@ -1,5 +1,19 @@
 const CLOSE_API_BASE = "https://api.close.com/api/v1";
 
+// User-IDs direkt aus Close API (GET /api/v1/user/)
+// Opener 2 = Renney  →  o2@hoffmann-wd.de
+// Opener 3 = Karib   →  o3@hoffmann-wd.de
+const USERS = {
+  renney: {
+    id: "user_8aTaFHt8ibP9z2u36XGGebbMVGJpqKcaUgpV78UMAwl",
+    displayName: "Renney",
+  },
+  karib: {
+    id: "user_s3SCQuYijLchWgQBhJSsKH58DfsMcABDptmhto3UAXz",
+    displayName: "Karib",
+  },
+} as const;
+
 function authHeader(): string {
   const key = process.env.CLOSE_API_KEY;
   if (!key) throw new Error("CLOSE_API_KEY ist nicht gesetzt");
@@ -27,7 +41,7 @@ function getDateRange(range: DateRange): { gte: string; lte: string } {
 
   if (range === "thisweek") {
     const day = now.getDay();
-    const diff = day === 0 ? -6 : 1 - day; // Montag als Wochenanfang
+    const diff = day === 0 ? -6 : 1 - day;
     const monday = new Date(now);
     monday.setDate(now.getDate() + diff);
     return { gte: fmt(monday), lte: today };
@@ -36,46 +50,34 @@ function getDateRange(range: DateRange): { gte: string; lte: string } {
   return { gte: fmt(new Date(now.getFullYear(), now.getMonth(), 1)), lte: today };
 }
 
-async function findUserId(closeName: string): Promise<string> {
-  const data = await closeGet("/user/?_limit=100");
-  const users: Array<{ id: string; first_name: string; last_name: string; display_name?: string }> =
-    data.data ?? [];
-  const fullName = (u: typeof users[0]) =>
-    `${u.first_name ?? ""} ${u.last_name ?? ""}`.trim();
-  const match = users.find(
-    (u) =>
-      u.display_name?.toLowerCase() === closeName.toLowerCase() ||
-      fullName(u).toLowerCase() === closeName.toLowerCase()
-  );
-  if (!match) throw new Error(`Close-User "${closeName}" nicht gefunden`);
-  return match.id;
-}
-
+// Holt alle Calls eines Users im Zeitraum (in- und outbound, mit Pagination)
 async function fetchAllCalls(userId: string, gte: string, lte: string): Promise<any[]> {
   const all: any[] = [];
   let skip = 0;
   while (true) {
     const data = await closeGet(
-      `/activity/call/?user_id=${userId}&date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
+      `/activity/call/?user_id=${userId}&date_created__gte=${gte}T00:00:00.000000+00:00&date_created__lte=${lte}T23:59:59.999999+00:00&_limit=100&_skip=${skip}`
     );
-    all.push(...(data.data ?? []));
+    const page: any[] = data.data ?? [];
+    all.push(...page);
     if (!data.has_more || skip >= 900) break;
     skip += 100;
   }
   return all;
 }
 
-// Termin = Call bei dem irgendein Feld "Setting vereinbart am" enthält
+// Termin = Call bei dem "Setting vereinbart am" irgendwo im Protokoll steht
 function isTermin(call: any): boolean {
   return JSON.stringify(call).includes("Setting vereinbart am");
 }
 
+// Opportunities die von diesem User erstellt wurden (gefiltert nach created_by)
 async function countOpps(userId: string, gte: string, lte: string): Promise<number> {
   let count = 0;
   let skip = 0;
   while (true) {
     const data = await closeGet(
-      `/opportunity/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
+      `/opportunity/?date_created__gte=${gte}T00:00:00.000000+00:00&date_created__lte=${lte}T23:59:59.999999+00:00&_limit=100&_skip=${skip}`
     );
     const opps: any[] = data.data ?? [];
     count += opps.filter((o) => o.created_by === userId).length;
@@ -100,29 +102,22 @@ export interface DashboardMetrics {
 export async function fetchDashboardMetrics(range: DateRange): Promise<DashboardMetrics> {
   const { gte, lte } = getDateRange(range);
 
-  // In Close heißen die User "Opener 2" und "Opener 3"
-  // Im Dashboard werden sie als "Renney" und "Karib" angezeigt
-  const [renneyId, karibId] = await Promise.all([
-    findUserId("Opener 2"),
-    findUserId("Opener 3"),
-  ]);
-
   const [renneyCalls, karibCalls, renneyOpps, karibOpps] = await Promise.all([
-    fetchAllCalls(renneyId, gte, lte),
-    fetchAllCalls(karibId, gte, lte),
-    countOpps(renneyId, gte, lte),
-    countOpps(karibId, gte, lte),
+    fetchAllCalls(USERS.renney.id, gte, lte),
+    fetchAllCalls(USERS.karib.id, gte, lte),
+    countOpps(USERS.renney.id, gte, lte),
+    countOpps(USERS.karib.id, gte, lte),
   ]);
 
   return {
     renney: {
-      name: "Renney",
+      name: USERS.renney.displayName,
       calls: renneyCalls.length,
       termine: renneyCalls.filter(isTermin).length,
       opportunities: renneyOpps,
     },
     karib: {
-      name: "Karib",
+      name: USERS.karib.displayName,
       calls: karibCalls.length,
       termine: karibCalls.filter(isTermin).length,
       opportunities: karibOpps,
