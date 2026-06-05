@@ -36,16 +36,18 @@ function getDateRange(range: DateRange): { gte: string; lte: string } {
   return { gte: fmt(new Date(now.getFullYear(), now.getMonth(), 1)), lte: today };
 }
 
-async function findUserId(name: string): Promise<string> {
+async function findUserId(closeName: string): Promise<string> {
   const data = await closeGet("/user/?_limit=100");
   const users: Array<{ id: string; first_name: string; last_name: string; display_name?: string }> =
     data.data ?? [];
+  const fullName = (u: typeof users[0]) =>
+    `${u.first_name ?? ""} ${u.last_name ?? ""}`.trim();
   const match = users.find(
     (u) =>
-      u.first_name?.toLowerCase() === name.toLowerCase() ||
-      u.display_name?.toLowerCase() === name.toLowerCase()
+      u.display_name?.toLowerCase() === closeName.toLowerCase() ||
+      fullName(u).toLowerCase() === closeName.toLowerCase()
   );
-  if (!match) throw new Error(`User "${name}" nicht in Close gefunden`);
+  if (!match) throw new Error(`Close-User "${closeName}" nicht gefunden`);
   return match.id;
 }
 
@@ -98,9 +100,11 @@ export interface DashboardMetrics {
 export async function fetchDashboardMetrics(range: DateRange): Promise<DashboardMetrics> {
   const { gte, lte } = getDateRange(range);
 
+  // In Close heißen die User "Opener 2" und "Opener 3"
+  // Im Dashboard werden sie als "Renney" und "Karib" angezeigt
   const [renneyId, karibId] = await Promise.all([
-    findUserId("Renney"),
-    findUserId("Karib"),
+    findUserId("Opener 2"),
+    findUserId("Opener 3"),
   ]);
 
   const [renneyCalls, karibCalls, renneyOpps, karibOpps] = await Promise.all([
