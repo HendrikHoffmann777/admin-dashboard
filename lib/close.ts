@@ -1,77 +1,127 @@
 const CLOSE_API_BASE = "https://api.close.com/api/v1";
 
-function getAuthHeader(): string {
-  const apiKey = process.env.CLOSE_API_KEY;
-  if (!apiKey) throw new Error("CLOSE_API_KEY is not set");
-  return "Basic " + Buffer.from(`${apiKey}:`).toString("base64");
+function authHeader(): string {
+  const key = process.env.CLOSE_API_KEY;
+  if (!key) throw new Error("CLOSE_API_KEY ist nicht gesetzt");
+  return "Basic " + Buffer.from(`${key}:`).toString("base64");
 }
 
-export type DateRange = "today" | "last7days" | "thismonth";
+async function closeGet(path: string): Promise<any> {
+  const res = await fetch(`${CLOSE_API_BASE}${path}`, {
+    headers: { Authorization: authHeader(), "Content-Type": "application/json" },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Close API ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
+export type DateRange = "today" | "thisweek" | "thismonth";
 
 function getDateRange(range: DateRange): { gte: string; lte: string } {
   const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
   const fmt = (d: Date) =>
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const today = fmt(now);
 
-  if (range === "today") {
-    return { gte: today, lte: today };
+  if (range === "today") return { gte: today, lte: today };
+
+  if (range === "thisweek") {
+    const day = now.getDay();
+    const diff = day === 0 ? -6 : 1 - day; // Montag als Wochenanfang
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + diff);
+    return { gte: fmt(monday), lte: today };
   }
 
-  if (range === "last7days") {
-    const past = new Date(now);
-    past.setDate(past.getDate() - 6);
-    return { gte: fmt(past), lte: today };
-  }
-
-  // thismonth
-  const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-  return { gte: fmt(firstDay), lte: today };
+  return { gte: fmt(new Date(now.getFullYear(), now.getMonth(), 1)), lte: today };
 }
 
-async function closeGet(path: string): Promise<number> {
-  const res = await fetch(`${CLOSE_API_BASE}${path}`, {
-    headers: {
-      Authorization: getAuthHeader(),
-      "Content-Type": "application/json",
-    },
-    next: { revalidate: 60 },
-  });
+async function findUserId(name: string): Promise<string> {
+  const data = await closeGet("/user/?_limit=100");
+  const users: Array<{ id: string; first_name: string; last_name: string; display_name?: string }> =
+    data.data ?? [];
+  const match = users.find(
+    (u) =>
+      u.first_name?.toLowerCase() === name.toLowerCase() ||
+      u.display_name?.toLowerCase() === name.toLowerCase()
+  );
+  if (!match) throw new Error(`User "${name}" nicht in Close gefunden`);
+  return match.id;
+}
 
-  if (!res.ok) {
-    throw new Error(`Close API error ${res.status}: ${await res.text()}`);
+async function fetchAllCalls(userId: string, gte: string, lte: string): Promise<any[]> {
+  const all: any[] = [];
+  let skip = 0;
+  while (true) {
+    const data = await closeGet(
+      `/activity/call/?user_id=${userId}&date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
+    );
+    all.push(...(data.data ?? []));
+    if (!data.has_more || skip >= 900) break;
+    skip += 100;
   }
+  return all;
+}
 
-  const json = await res.json();
-  return (json.total_results as number) ?? (json.data?.length ?? 0);
+// Termin = Call bei dem irgendein Feld "Setting vereinbart am" enthält
+function isTermin(call: any): boolean {
+  return JSON.stringify(call).includes("Setting vereinbart am");
+}
+
+async function countOpps(userId: string, gte: string, lte: string): Promise<number> {
+  let count = 0;
+  let skip = 0;
+  while (true) {
+    const data = await closeGet(
+      `/opportunity/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=100&_skip=${skip}`
+    );
+    const opps: any[] = data.data ?? [];
+    count += opps.filter((o) => o.created_by === userId).length;
+    if (!data.has_more || skip >= 1900) break;
+    skip += 100;
+  }
+  return count;
+}
+
+export interface UserMetrics {
+  name: string;
+  calls: number;
+  termine: number;
+  opportunities: number;
 }
 
 export interface DashboardMetrics {
-  calls: number;
-  opportunitiesCreated: number;
-  meetings: number;
-  wonDeals: number;
+  renney: UserMetrics;
+  karib: UserMetrics;
 }
 
-export async function fetchMetrics(range: DateRange): Promise<DashboardMetrics> {
+export async function fetchDashboardMetrics(range: DateRange): Promise<DashboardMetrics> {
   const { gte, lte } = getDateRange(range);
 
-  const [calls, opportunitiesCreated, meetings, wonDeals] = await Promise.all([
-    closeGet(
-      `/activity/call/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=1`
-    ),
-    closeGet(
-      `/opportunity/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=1`
-    ),
-    closeGet(
-      `/activity/meeting/?date_created__gte=${gte}&date_created__lte=${lte}&_limit=1`
-    ),
-    closeGet(
-      `/opportunity/?status_type=won&date_updated__gte=${gte}&date_updated__lte=${lte}&_limit=1`
-    ),
+  const [renneyId, karibId] = await Promise.all([
+    findUserId("Renney"),
+    findUserId("Karib"),
   ]);
 
-  return { calls, opportunitiesCreated, meetings, wonDeals };
+  const [renneyCalls, karibCalls, renneyOpps, karibOpps] = await Promise.all([
+    fetchAllCalls(renneyId, gte, lte),
+    fetchAllCalls(karibId, gte, lte),
+    countOpps(renneyId, gte, lte),
+    countOpps(karibId, gte, lte),
+  ]);
+
+  return {
+    renney: {
+      name: "Renney",
+      calls: renneyCalls.length,
+      termine: renneyCalls.filter(isTermin).length,
+      opportunities: renneyOpps,
+    },
+    karib: {
+      name: "Karib",
+      calls: karibCalls.length,
+      termine: karibCalls.filter(isTermin).length,
+      opportunities: karibOpps,
+    },
+  };
 }

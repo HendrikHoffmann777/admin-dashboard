@@ -17,7 +17,8 @@ export default function LogoutButton() {
   return (
     <button
       onClick={handleLogout}
-      className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-white/5 transition"
+      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm text-blue-200
+        hover:text-white hover:bg-white/10 transition"
     >
       <LogOut className="w-4 h-4" />
       Abmelden
